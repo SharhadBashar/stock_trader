@@ -1,6 +1,7 @@
 from pydantic_ai import Agent
 from pydantic_ai_harness.subagents import SubAgent, SubAgents
 
+from core.common.messages.capture import CaptureMessages
 from core.common.pydantic_ai.models import gpt_5_6_terra
 
 from core.agents import liquid_agent, research_agent, robinhood_agent
@@ -17,9 +18,8 @@ orchestrator_agent = Agent(
     name = 'orchestrator_agent',
     instructions = PROMPT,
     capabilities = [
-        SubAgents(
-            sub_agents
-        )
+        CaptureMessages(),
+        SubAgents(sub_agents, shared_capabilities=[CaptureMessages()]),
     ],
     output_type = str,
 )

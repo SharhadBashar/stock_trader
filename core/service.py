@@ -3,10 +3,10 @@ import logging
 import uuid
 
 from collections.abc import AsyncGenerator
+from contextlib import aclosing, nullcontext
 
 from pydantic_ai import (
     AgentRunResultEvent,
-    FinalResultEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     PartDeltaEvent,
@@ -17,15 +17,15 @@ from pydantic_ai import (
     TextPartDelta,
     ThinkingPart,
     ThinkingPartDelta,
-    ToolCallPart,
-    ToolCallPartDelta,
     ToolReturnPart,
 )
 from pydantic_ai import exceptions as pydantic_ai_exceptions
+from pydantic_ai.messages import ModelMessage
 
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
 from core.agents.conversation.types import ConversationTitle
+from core.common.messages.capture import capture_turn
 from core.common.observability.pydantic_logfire.instrument_logfire import instrument_logfire, get_logfire
 from core.common.observability.pydantic_logfire.utils import final_output_attributes
 from core.common.sse import (
@@ -84,8 +84,9 @@ async def stream_conversation(
 
     async def produce_stream() -> None:
         try:
-            async for fragment in stream(query):
-                await queue.put(fragment)
+            async with aclosing(stream(query, conversation_id=conversation_id)) as events:
+                async for fragment in events:
+                    await queue.put(fragment)
         except asyncio.CancelledError:
             raise
         finally:
@@ -113,16 +114,47 @@ async def stream_conversation(
         await asyncio.gather(title_task, stream_task, return_exceptions = True)
 
 
+def _load_history(conversation_id: uuid.UUID) -> list[ModelMessage]:
+    from db.base import get_db_session
+    from db.operations.messages import load_history
+
+    with get_db_session() as db:
+        return load_history(db, conversation_id)
+
+
+def _promote_turn(conversation_id: uuid.UUID, prompt_id: uuid.UUID) -> None:
+    from db.base import get_db_session
+    from db.operations.messages import promote_turn
+
+    with get_db_session() as db, db.begin():
+        promote_turn(db, conversation_id, prompt_id)
+
+
 @instrument_logfire(project = 'trader')
-async def stream(query: str) -> AsyncGenerator[SSEFragment]:
+async def stream(query: str, *, conversation_id: uuid.UUID | None = None) -> AsyncGenerator[SSEFragment]:
     logfire = get_logfire()
     current_text_part_id: str | None = None
     collected_output = ''
+    final_output: str | None = None
+    prompt_id = uuid.uuid4()
 
+    capture = capture_turn(conversation_id, prompt_id) if conversation_id is not None else nullcontext()
     with logfire.span('{query}', query = query):
         try:
-            async with orchestrator_agent.run_stream_events(query) as event_stream:
-                async for event in event_stream:
+            history = None
+            if conversation_id is not None:
+                history = await asyncio.to_thread(_load_history, conversation_id)
+
+            async with orchestrator_agent.run_stream_events(
+                query, message_history=history,
+                conversation_id=str(conversation_id) if conversation_id is not None else None,
+            ) as event_stream:
+                # Pydantic starts its run task on the first iteration. It inherits the
+                # capture context here without exposing it across SSE generator yields.
+                events = aiter(event_stream)
+                with capture:
+                    event = await anext(events, None)
+                while event is not None:
                     match event:
                         case PartStartEvent():
                             match event.part:
@@ -132,12 +164,6 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
                                     yield TextChunkEvent(text = content, part_id = current_text_part_id)
                                 case ThinkingPart(content = content):
                                     yield ThinkingEvent(thinking_content = content)
-                                case ToolCallPart():
-                                    logger.debug('Skipping tool call part start')
-                                case _:
-                                    raise TypeError(
-                                        f'Unhandled PartStartEvent.part type: {type(event.part).__name__}'
-                                    )
 
                         case PartDeltaEvent():
                             match event.delta:
@@ -146,12 +172,6 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
                                     yield TextChunkEvent(text = delta, part_id = current_text_part_id)
                                 case ThinkingPartDelta(content_delta = delta):
                                     yield ThinkingEvent(thinking_content = delta)
-                                case ToolCallPartDelta():
-                                    logger.debug('Skipping tool call part delta')
-                                case _:
-                                    raise TypeError(
-                                        f'Unhandled PartDeltaEvent.delta type: {type(event.delta).__name__}'
-                                    )
 
                         case PartEndEvent():
                             match event.part:
@@ -159,9 +179,6 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
                                     if current_text_part_id is not None:
                                         yield TextPartEndEvent(part_id = current_text_part_id)
                                         current_text_part_id = None
-
-                        case FinalResultEvent():
-                            logger.debug('Skipping FinalResultEvent')
 
                         case FunctionToolCallEvent():
                             yield ToolStartEvent(
@@ -172,29 +189,21 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
 
                         case FunctionToolResultEvent():
                             match event.part:
-                                case ToolReturnPart():
-                                    yield ToolEndEvent(tool_id = event.tool_call_id, status = 'success')
+                                case ToolReturnPart(outcome=outcome):
+                                    status = 'success' if outcome == 'success' else 'error'
+                                    yield ToolEndEvent(tool_id = event.tool_call_id, status = status)
                                 case RetryPromptPart():
-                                    logger.warning(
-                                        'Tool execution resulted in RetryPromptPart: %s',
-                                        event.part,
-                                    )
                                     yield ToolEndEvent(tool_id = event.tool_call_id, status = 'error')
-                                case _:
-                                    raise TypeError(
-                                        f'Unhandled FunctionToolResultEvent.part type: {type(event.part).__name__}'
-                                    )
 
                         case AgentRunResultEvent():
                             final_output = str(event.result.output) if event.result.output else collected_output
-                            logfire.info(
-                                'Final Output',
-                                **final_output_attributes(query, final_output),
-                            )
-                            yield ChatDoneEvent(final_output = final_output)
-
-                        case _:
-                            raise TypeError(f'Unhandled event type: {type(event).__name__}')
+                    event = await anext(events, None)
+            if final_output is None:
+                raise RuntimeError('Agent stream ended without a result')
+            if conversation_id is not None:
+                await asyncio.to_thread(_promote_turn, conversation_id, prompt_id)
+            logfire.info('Final Output', **final_output_attributes(query, final_output))
+            yield ChatDoneEvent(final_output = final_output)
 
         except asyncio.CancelledError:
             logger.info('Client disconnected mid-stream')
@@ -202,6 +211,7 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
         except pydantic_ai_exceptions.UsageLimitExceeded as e:
             logger.exception('LLM usage limit exceeded')
             yield ErrorEvent(error_type = 'usage_limit_exceeded', message = str(e))
-        except Exception as e:
-            logger.exception('Error in stream')
-            yield ErrorEvent(message = str(e))
+        except Exception as exc:
+            # Persistence exceptions may contain SQL, bound values, and transcript content.
+            logger.error('Error in conversation stream (%s)', type(exc).__name__)
+            yield ErrorEvent(message = 'The conversation could not be completed.')
