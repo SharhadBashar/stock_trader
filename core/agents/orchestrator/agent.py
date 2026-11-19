@@ -1,7 +1,6 @@
 from pydantic_ai import Agent
 from pydantic_ai_harness.subagents import SubAgent, SubAgents
 
-from core.common.messages.tool_events import ChildToolEvents
 from core.common.pydantic_ai.models import gpt_5_6_terra
 
 from core.agents import liquid_agent, research_agent, robinhood_agent
@@ -19,7 +18,7 @@ orchestrator_agent = Agent(
     instructions = PROMPT,
     capabilities = [
         SubAgents(
-            sub_agents, shared_capabilities=[ChildToolEvents()],
+            sub_agents
         )
     ],
     output_type = str,
