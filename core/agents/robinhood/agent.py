@@ -10,6 +10,7 @@ from core.traders.robinhood.sub_agents import (
     search_agent,
     watchlist_agent,
 )
+from core.common.messages.tool_events import ChildToolEvents
 from core.common.pydantic_ai.models import gpt_5_6_terra
 from core.agents.robinhood.prompt import PROMPT
 
@@ -30,7 +31,7 @@ robinhood_agent = Agent(
     instructions = PROMPT,
     capabilities = [
         SubAgents(
-            sub_agents
+            sub_agents, shared_capabilities=[ChildToolEvents()],
         )
     ],
     output_type = str,

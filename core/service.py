@@ -21,7 +21,6 @@ from pydantic_ai import (
     ThinkingPartDelta,
     ToolCallPart,
     ToolCallPartDelta,
-    ToolReturnPart,
 )
 from pydantic_ai import exceptions as pydantic_ai_exceptions
 
@@ -44,7 +43,8 @@ from core.common.sse import (
 from core.common.sse.fragments import SSEFragment
 from db.base import get_db_session
 from db.models.messages import Message
-from db.operations.messages import messages_ops, parse_tool_args
+from db.operations.messages import messages_ops
+from core.common.messages.tool_events import ToolEvents
 
 logger = logging.getLogger(__name__)
 
@@ -85,15 +85,6 @@ def _preserve_unfinished_turn(
             'status': status,
             'updated_at': datetime.now(),
         })
-
-
-def _delegate_agent_name(tool_name: str, args: Any) -> str | None:
-    parsed = parse_tool_args(args)
-    if tool_name == 'delegate_task' and isinstance(parsed, dict):
-        delegate = parsed.get('agent_name')
-        if isinstance(delegate, str):
-            return delegate
-    return None
 
 
 @instrument_logfire(project = 'conversation_title')
@@ -173,7 +164,6 @@ async def stream(
     logfire = get_logfire()
     current_text_part_id: str | None = None
     current_collected_raw_output = ''
-    tool_call_ids_to_tool_call_part: dict[str, FunctionToolCallEvent] = {}
     user_message_id: uuid.UUID | None = None
     if conversation_id is not None:
         user_message = _create_message(
@@ -188,7 +178,8 @@ async def stream(
 
     with logfire.span('{query}', query = query):
         try:
-            async with orchestrator_agent.run_stream_events(query) as event_stream:
+            recorders = [ToolEvents(conversation_id, user_message_id)] if user_message_id is not None else []
+            async with orchestrator_agent.run_stream_events(query, capabilities=recorders) as event_stream:
                 async for event in event_stream:
                     match event:
                         case PartStartEvent():
@@ -241,7 +232,6 @@ async def stream(
                             logger.debug('Skipping FinalResultEvent')
 
                         case FunctionToolCallEvent():
-                            tool_call_ids_to_tool_call_part[event.part.tool_call_id] = event
                             yield ToolStartEvent(
                                 tool_id = event.tool_call_id,
                                 name = event.part.tool_name,
@@ -249,60 +239,8 @@ async def stream(
                             )
 
                         case FunctionToolResultEvent():
-                            match event.part:
-                                case ToolReturnPart() | RetryPromptPart():
-                                    tool_call_event = tool_call_ids_to_tool_call_part[event.part.tool_call_id]
-                                    _create_message(
-                                        conversation_id,
-                                        'tool_call',
-                                        {'args': parse_tool_args(tool_call_event.part.args)},
-                                        user_message_id = user_message_id,
-                                        status = 'completed',
-                                        call_id = tool_call_event.part.tool_call_id,
-                                        tool_name = tool_call_event.part.tool_name,
-                                        delegate_agent_name = _delegate_agent_name(
-                                            tool_call_event.part.tool_name,
-                                            tool_call_event.part.args,
-                                        ),
-                                        agent_name = orchestrator_agent.name,
-                                    )
-                                    if isinstance(event.part, ToolReturnPart):
-                                        _create_message(
-                                            conversation_id,
-                                            'tool_result',
-                                            {'result': parse_tool_args(event.part.content)},
-                                            user_message_id = user_message_id,
-                                            status = 'completed',
-                                            call_id = event.tool_call_id,
-                                            tool_name = event.part.tool_name,
-                                            agent_name = orchestrator_agent.name,
-                                        )
-                                        yield ToolEndEvent(tool_id = event.tool_call_id, status = 'success')
-                                    else:
-                                        logger.warning(
-                                            'Tool execution resulted in RetryPromptPart: %s',
-                                            event.part,
-                                        )
-                                        _create_message(
-                                            conversation_id,
-                                            'tool_result',
-                                            {
-                                                'error': parse_tool_args(
-                                                    getattr(event.part, 'content', None)
-                                                    or getattr(event.part, 'model_response', None)
-                                                ),
-                                            },
-                                            user_message_id = user_message_id,
-                                            status = 'error',
-                                            call_id = event.tool_call_id,
-                                            tool_name = tool_call_event.part.tool_name,
-                                            agent_name = orchestrator_agent.name,
-                                        )
-                                        yield ToolEndEvent(tool_id = event.tool_call_id, status = 'error')
-                                case _:
-                                    raise TypeError(
-                                        f'Unhandled FunctionToolResultEvent.part type: {type(event.part).__name__}'
-                                    )
+                            failed = isinstance(event.part, RetryPromptPart) or getattr(event.part, 'outcome', 'success') != 'success'
+                            yield ToolEndEvent(tool_id=event.tool_call_id, status='error' if failed else 'success')
 
                         case AgentRunResultEvent():
                             final_output = str(event.result.output) if event.result.output else current_collected_raw_output

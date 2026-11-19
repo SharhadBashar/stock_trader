@@ -1,6 +1,7 @@
 from pydantic_ai import Agent
 from pydantic_ai_harness.subagents import SubAgent, SubAgents
 
+from core.common.messages.tool_events import ChildToolEvents
 from core.common.pydantic_ai.models import gpt_5_6_terra
 from core.agents.liquid.prompt import PROMPT
 from core.traders.liquid.sub_agents import (
@@ -26,7 +27,7 @@ liquid_agent = Agent(
     instructions = PROMPT,
     capabilities = [
         SubAgents(
-            sub_agents
+            sub_agents, shared_capabilities=[ChildToolEvents()],
         )
     ],
     output_type = str,

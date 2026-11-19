@@ -42,6 +42,8 @@ class MessagesDBOperations(BaseDBOperations[Message]):
         tool_name: str | None = None,
         delegate_agent_name: str | None = None,
         agent_name: str | None = None,
+        parent_message_id: UUID | None = None,
+        parent_agent_name: str | None = None,
     ) -> Message:
         if role is None:
             if user_message_id is None:
@@ -53,6 +55,8 @@ class MessagesDBOperations(BaseDBOperations[Message]):
 
         sequence = 0
         if user_message_id is not None:
+            # Parallel agent writers allocate positions within the same human turn.
+            db.query(Message.id).filter(Message.id == user_message_id).with_for_update().one()
             max_sequence = (
                 db.query(func.max(self.model.sequence))
                 .filter(self.model.user_message_id == user_message_id)
@@ -60,7 +64,7 @@ class MessagesDBOperations(BaseDBOperations[Message]):
             )
             sequence = 0 if max_sequence is None else max_sequence + 1
 
-        row = self.create(db, {
+        row = Message(**{
             'conversation_id': conversation_id,
             'user_message_id': user_message_id,
             'role': role,
@@ -69,17 +73,20 @@ class MessagesDBOperations(BaseDBOperations[Message]):
             'sibling_index': 0,
             'call_id': call_id,
             'agent_name': agent_name,
+            'parent_agent_name': parent_agent_name,
+            'parent_message_id': parent_message_id,
             'tool_name': tool_name,
             'delegate_agent_name': delegate_agent_name,
             'content': jsonable(content),
             'status': status,
             'visibility': 'all',
         })
+        db.add(row)
         conversation = db.query(Conversation).filter(Conversation.id == conversation_id).first()
         if conversation:
             conversation.updated_at = datetime.now()
-            db.commit()
-            db.refresh(row)
+        db.commit()
+        db.refresh(row)
         return row
 
 
