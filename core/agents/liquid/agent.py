@@ -1,6 +1,7 @@
 from pydantic_ai import Agent
 from pydantic_ai_harness.subagents import SubAgent, SubAgents
 
+from core.common.messages.tool_events import RecordingChildAgent
 from core.common.pydantic_ai.models import gpt_5_6_terra
 from core.agents.liquid.prompt import PROMPT
 from core.traders.liquid.sub_agents import (
@@ -12,11 +13,11 @@ from core.traders.liquid.sub_agents import (
 )
 
 sub_agents = [
-    SubAgent(research_agent),
-    SubAgent(portfolio_agent),
-    SubAgent(trading_agent),
-    SubAgent(charts_agent),
-    SubAgent(platform_agent),
+    SubAgent(RecordingChildAgent(research_agent)),
+    SubAgent(RecordingChildAgent(portfolio_agent)),
+    SubAgent(RecordingChildAgent(trading_agent)),
+    SubAgent(RecordingChildAgent(charts_agent)),
+    SubAgent(RecordingChildAgent(platform_agent)),
 ]
 
 liquid_agent = Agent(

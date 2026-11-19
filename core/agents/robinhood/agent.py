@@ -10,17 +10,18 @@ from core.traders.robinhood.sub_agents import (
     search_agent,
     watchlist_agent,
 )
+from core.common.messages.tool_events import RecordingChildAgent
 from core.common.pydantic_ai.models import gpt_5_6_terra
 from core.agents.robinhood.prompt import PROMPT
 
 sub_agents = [
-    SubAgent(profile_agent),
-    SubAgent(search_agent),
-    SubAgent(equity_agent),
-    SubAgent(watchlist_agent),
-    SubAgent(market_data_agent),
-    SubAgent(options_agent),
-    SubAgent(scanner_agent),
+    SubAgent(RecordingChildAgent(profile_agent)),
+    SubAgent(RecordingChildAgent(search_agent)),
+    SubAgent(RecordingChildAgent(equity_agent)),
+    SubAgent(RecordingChildAgent(watchlist_agent)),
+    SubAgent(RecordingChildAgent(market_data_agent)),
+    SubAgent(RecordingChildAgent(options_agent)),
+    SubAgent(RecordingChildAgent(scanner_agent)),
 ]
 
 robinhood_agent = Agent(
