@@ -10,6 +10,7 @@ from core.traders.robinhood.sub_agents import (
     search_agent,
     watchlist_agent,
 )
+from core.common.messages.capture import CaptureMessages
 from core.common.pydantic_ai.models import gpt_5_6_terra
 from core.agents.robinhood.prompt import PROMPT
 
@@ -29,9 +30,7 @@ robinhood_agent = Agent(
     description = 'An agent that can look up stock info as well as buy and sell equities and stocks on Robinhood',
     instructions = PROMPT,
     capabilities = [
-        SubAgents(
-            sub_agents
-        )
+        SubAgents(sub_agents, shared_capabilities=[CaptureMessages()]),
     ],
     output_type = str,
 )
