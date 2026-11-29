@@ -6,6 +6,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
@@ -26,6 +27,7 @@ class Message(Base):
 
         Columns:
             id: [UUID] - PK
+            conversation_id: [UUID] - FK to conversations.id
             run_id: [UUID] - FK to agent_runs.id
             position: [Integer] - order within the run
             kind: [String] - request or response
@@ -40,12 +42,26 @@ class Message(Base):
             "kind IN ('request', 'response')",
             name = 'ck_messages_kind',
         ),
+        Index('ix_messages_conversation_id_created_at', 'conversation_id', 'created_at'),
+        Index('ix_messages_run_id', 'run_id'),
     )
 
     id = Column(UUID, primary_key = True, default = uuid.uuid4)
+    conversation_id = Column(
+        UUID,
+        ForeignKey('conversations.id', ondelete = 'CASCADE'),
+        nullable = False,
+    )
     run_id = Column(
         UUID,
-        ForeignKey('agent_runs.id', ondelete = 'CASCADE'),
+        ForeignKey(
+            'agent_runs.id',
+            ondelete = 'CASCADE',
+            use_alter = True,
+            name = 'fk_messages_run_id',
+            deferrable = True,
+            initially = 'DEFERRED',
+        ),
         nullable = False,
     )
     position = Column(Integer, nullable = False)
@@ -58,14 +74,25 @@ class Message(Base):
     )
 
     @classmethod
-    def from_native(cls, run_id: uuid.UUID, position: int, message: ModelMessage) -> 'Message':
+    def from_native(
+        cls,
+        conversation_id: uuid.UUID,
+        run_id: uuid.UUID,
+        position: int,
+        message: ModelMessage,
+        message_id: uuid.UUID | None = None,
+    ) -> 'Message':
         payload = ModelMessagesTypeAdapter.dump_python([message], mode = 'json')[0]
-        return cls(
-            run_id = run_id,
-            position = position,
-            kind = message.kind,
-            payload = payload,
-        )
+        data = {
+            'conversation_id': conversation_id,
+            'run_id': run_id,
+            'position': position,
+            'kind': message.kind,
+            'payload': payload,
+        }
+        if message_id is not None:
+            data['id'] = message_id
+        return cls(**data)
 
     def to_native(self) -> ModelMessage:
         return ModelMessagesTypeAdapter.validate_python([self.payload])[0]
