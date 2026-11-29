@@ -1,15 +1,16 @@
-from datetime import datetime
 import uuid
 
+from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
 from sqlalchemy import (
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
-    Index,
     Integer,
     String,
     UniqueConstraint,
     UUID,
+    func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -18,47 +19,53 @@ from db.base import Base
 
 class Message(Base):
     '''
-        Table to store Pydantic AI message history for multi-agent conversations
+        Table to store complete Pydantic AI messages for an agent run
         Table Name: messages
-        Each row is one ModelRequest or ModelResponse, serialized with
-        ModelMessagesTypeAdapter.dump_python in JSON mode
+        Each row is one ModelRequest or ModelResponse with all parts in order.
+        Payload is ModelMessagesTypeAdapter.dump_python of that message in JSON mode.
 
         Columns:
             id: [UUID] - PK
-            conversation_id: [UUID] - FK to conversations.id
-            run_id: [String] - Pydantic AI run id (m.run_id)
-            agent_name: [String] - agent that produced this message
-            parent_agent_name: [String] - delegating agent's name (ctx.agent.name)
-            parent_run_id: [String] - delegating agent's run id (ctx.run_id)
-            parent_run_step: [Integer] - delegating agent's run step (ctx.run_step)
-            parent_tool_call_id: [String] - tool call that spawned this run (ctx.tool_call_id)
-            sequence: [Integer] - order within the run
+            run_id: [UUID] - FK to agent_runs.id
+            position: [Integer] - order within the run
             kind: [String] - request or response
-            message: [JSONB] - serialized ModelRequest or ModelResponse
+            payload: [JSONB] - serialized ModelRequest or ModelResponse
             created_at: [DateTime]
     '''
 
     __tablename__ = 'messages'
     __table_args__ = (
-        UniqueConstraint('run_id', 'sequence'),
-        Index('ix_messages_conversation_id_agent_name', 'conversation_id', 'agent_name'),
-        Index('ix_messages_parent_run_id_parent_run_step', 'parent_run_id', 'parent_run_step'),
-        Index('ix_messages_parent_tool_call_id', 'parent_tool_call_id'),
+        UniqueConstraint('run_id', 'position', name = 'uq_messages_run_id_position'),
+        CheckConstraint(
+            "kind IN ('request', 'response')",
+            name = 'ck_messages_kind',
+        ),
     )
 
     id = Column(UUID, primary_key = True, default = uuid.uuid4)
-    conversation_id = Column(
+    run_id = Column(
         UUID,
-        ForeignKey('conversations.id', ondelete = 'CASCADE'),
+        ForeignKey('agent_runs.id', ondelete = 'CASCADE'),
         nullable = False,
     )
-    run_id = Column(String, nullable = False)
-    agent_name = Column(String, nullable = False)
-    parent_agent_name = Column(String, nullable = True)
-    parent_run_id = Column(String, nullable = True)
-    parent_run_step = Column(Integer, nullable = True)
-    parent_tool_call_id = Column(String, nullable = True)
-    sequence = Column(Integer, nullable = False)
+    position = Column(Integer, nullable = False)
     kind = Column(String, nullable = False)
-    message = Column(JSONB, nullable = False)
-    created_at = Column(DateTime, nullable = False, default = datetime.now)
+    payload = Column(JSONB, nullable = False)
+    created_at = Column(
+        DateTime(timezone = True),
+        nullable = False,
+        server_default = func.now(),
+    )
+
+    @classmethod
+    def from_native(cls, run_id: uuid.UUID, position: int, message: ModelMessage) -> 'Message':
+        payload = ModelMessagesTypeAdapter.dump_python([message], mode = 'json')[0]
+        return cls(
+            run_id = run_id,
+            position = position,
+            kind = message.kind,
+            payload = payload,
+        )
+
+    def to_native(self) -> ModelMessage:
+        return ModelMessagesTypeAdapter.validate_python([self.payload])[0]

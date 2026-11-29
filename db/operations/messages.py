@@ -2,57 +2,57 @@ from collections.abc import Sequence
 from uuid import UUID
 
 from pydantic_ai import RunContext
-from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter
+from pydantic_ai.messages import ModelMessage
 from sqlalchemy.orm import Session
 
 from db.base_operations import BaseDBOperations
+from db.models.agent_runs import AgentRun
 from db.models.messages import Message
+from db.operations.agent_runs import agent_runs_ops
 
 
 class MessagesDBOperations(BaseDBOperations[Message]):
     def __init__(self):
         super().__init__(Message)
 
-    def save_messages(
+    def start_run(
         self,
         db: Session,
         conversation_id: UUID,
         agent_name: str,
-        messages: Sequence[ModelMessage],
-        start_sequence: int = 0,
+        history_id: UUID | None = None,
         parent: RunContext | None = None,
+        parent_message_id: UUID | None = None,
+        launch_sequence: int | None = None,
+        sibling_index: int = 0,
+    ) -> AgentRun:
+        return agent_runs_ops.start_run(
+            db,
+            conversation_id = conversation_id,
+            agent_name = agent_name,
+            history_id = history_id,
+            parent = parent,
+            parent_message_id = parent_message_id,
+            launch_sequence = launch_sequence,
+            sibling_index = sibling_index,
+        )
+
+    def allocate_launch_sequence(self, db: Session) -> int:
+        return agent_runs_ops.allocate_launch_sequence(db)
+
+    def append_messages(
+        self,
+        db: Session,
+        run: AgentRun,
+        messages: Sequence[ModelMessage],
+        start_position: int = 0,
     ) -> list[Message]:
         if not messages:
             return []
 
-        parent_agent_name = None
-        parent_run_id = None
-        parent_run_step = None
-        parent_tool_call_id = None
-        if parent is not None:
-            parent_agent_name = parent.agent.name if parent.agent is not None else None
-            parent_run_id = parent.run_id
-            parent_run_step = parent.run_step
-            parent_tool_call_id = parent.tool_call_id
-
-        dumped_messages = ModelMessagesTypeAdapter.dump_python(messages, mode = 'json')
         rows: list[Message] = []
-        for sequence, (message, dumped) in enumerate(
-            zip(messages, dumped_messages, strict = True),
-            start = start_sequence,
-        ):
-            row = self.model(**{
-                'conversation_id': conversation_id,
-                'run_id': message.run_id,
-                'agent_name': agent_name,
-                'parent_agent_name': parent_agent_name,
-                'parent_run_id': parent_run_id,
-                'parent_run_step': parent_run_step,
-                'parent_tool_call_id': parent_tool_call_id,
-                'sequence': sequence,
-                'kind': message.kind,
-                'message': dumped,
-            })
+        for position, message in enumerate(messages, start = start_position):
+            row = Message.from_native(run.id, position, message)
             db.add(row)
             rows.append(row)
 
@@ -61,37 +61,63 @@ class MessagesDBOperations(BaseDBOperations[Message]):
             db.refresh(row)
         return rows
 
-    def get_agent_history(
+    def finish_run(self, db: Session, run: AgentRun, status: str) -> AgentRun:
+        return agent_runs_ops.finish_run(db, run, status)
+
+    def get_history(
         self,
         db: Session,
         conversation_id: UUID,
-        agent_name: str,
+        history_id: UUID,
     ) -> list[ModelMessage]:
         rows = (
             db.query(self.model)
+            .join(AgentRun, self.model.run_id == AgentRun.id)
             .filter(
-                self.model.conversation_id == conversation_id,
-                self.model.agent_name == agent_name,
+                AgentRun.conversation_id == conversation_id,
+                AgentRun.history_id == history_id,
+                AgentRun.status == 'completed',
             )
-            .order_by(self.model.created_at, self.model.run_id, self.model.sequence)
+            .order_by(AgentRun.launch_sequence, AgentRun.sibling_index, self.model.position)
             .all()
         )
-        return ModelMessagesTypeAdapter.validate_python([row.message for row in rows])
+        return [row.to_native() for row in rows]
 
-    def get_trace(self, db: Session, conversation_id: UUID) -> list[Message]:
-        return (
-            db.query(self.model)
-            .filter(self.model.conversation_id == conversation_id)
-            .order_by(self.model.created_at, self.model.run_id, self.model.sequence)
+    def get_trace(
+        self,
+        db: Session,
+        conversation_id: UUID,
+    ) -> list[tuple[AgentRun, list[Message]]]:
+        runs = (
+            db.query(AgentRun)
+            .filter(AgentRun.conversation_id == conversation_id)
+            .order_by(AgentRun.launch_sequence, AgentRun.sibling_index)
             .all()
         )
+        if not runs:
+            return []
 
-    def get_children(self, db: Session, parent_tool_call_id: str) -> list[Message]:
-        return (
+        rows = (
             db.query(self.model)
-            .filter(self.model.parent_tool_call_id == parent_tool_call_id)
-            .order_by(self.model.created_at, self.model.run_id, self.model.sequence)
+            .filter(self.model.run_id.in_([run.id for run in runs]))
+            .order_by(self.model.position)
             .all()
+        )
+        messages_by_run: dict[UUID, list[Message]] = {run.id: [] for run in runs}
+        for row in rows:
+            messages_by_run[row.run_id].append(row)
+        return [(run, messages_by_run[run.id]) for run in runs]
+
+    def get_children(
+        self,
+        db: Session,
+        parent_message_id: UUID | None = None,
+        parent_tool_call_id: str | None = None,
+    ) -> list[AgentRun]:
+        return agent_runs_ops.get_children(
+            db,
+            parent_message_id = parent_message_id,
+            parent_tool_call_id = parent_tool_call_id,
         )
 
 
