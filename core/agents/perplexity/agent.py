@@ -1,14 +1,14 @@
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.toolsets import AbstractToolset
 
-from core.common.pydantic_ai.models import fable_5
+from core.common.pydantic_ai.models import fable_5, gpt_5_6_luna
 from core.agents.perplexity.prompt import PROMPT
 from core.websearch.perplexity.tools import perplexity_toolset
 from core.websearch.perplexity.tool_mappings import PerplexityToolType
 
 
 research_agent = Agent(
-    fable_5,
+    gpt_5_6_luna,
     name = 'perplexity_research_agent',
     description = (
         'An agent that researches markets, companies, news, and trends '
