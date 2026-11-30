@@ -133,7 +133,26 @@ async def stream(
     logfire = get_logfire()
     current_text_part_id: str | None = None
     collected_output = ''
+    open_tool_ids: list[str] = []
     saver: MessageSaver | None = None
+
+    def error_fragments(message: str, error_type: str | None = None) -> list[SSEFragment]:
+        fragments: list[SSEFragment] = [
+            ToolEndEvent(tool_id = tool_id, status = 'error')
+            for tool_id in open_tool_ids
+        ]
+        open_tool_ids.clear()
+        fragments.append(ErrorEvent(message = message, error_type = error_type))
+        return fragments
+
+    async def fail_run() -> None:
+        if saver is None:
+            return
+        try:
+            await saver.abort('failed')
+        except Exception:
+            logger.exception('Failed to mark agent run as failed')
+
     if conversation_id is not None:
         saver = MessageSaver(
             conversation_id = conversation_id,
@@ -198,6 +217,7 @@ async def stream(
                             logger.debug('Skipping FinalResultEvent')
 
                         case FunctionToolCallEvent():
+                            open_tool_ids.append(event.tool_call_id)
                             yield ToolStartEvent(
                                 tool_id = event.tool_call_id,
                                 name = event.part.tool_name,
@@ -205,6 +225,8 @@ async def stream(
                             )
 
                         case FunctionToolResultEvent():
+                            if event.tool_call_id in open_tool_ids:
+                                open_tool_ids.remove(event.tool_call_id)
                             match event.part:
                                 case ToolReturnPart():
                                     yield ToolEndEvent(tool_id = event.tool_call_id, status = 'success')
@@ -240,14 +262,14 @@ async def stream(
             raise
         except pydantic_ai_exceptions.UsageLimitExceeded as e:
             logger.exception('LLM usage limit exceeded')
-            if saver is not None:
-                await saver.abort('failed')
-            yield ErrorEvent(error_type = 'usage_limit_exceeded', message = str(e))
+            await fail_run()
+            for fragment in error_fragments(str(e), 'usage_limit_exceeded'):
+                yield fragment
         except Exception as e:
             logger.exception('Error in stream')
-            if saver is not None:
-                await saver.abort('failed')
-            yield ErrorEvent(message = str(e))
+            await fail_run()
+            for fragment in error_fragments(str(e)):
+                yield fragment
         finally:
             if saver is not None:
                 saver.stop()
