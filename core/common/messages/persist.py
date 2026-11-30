@@ -1,4 +1,4 @@
-'''Write one chat turn to messages and agent_runs. Append-only.'''
+'''Write one chat turn to messages and agent_runs.'''
 
 import asyncio
 import json
@@ -31,7 +31,6 @@ class _Run:
     last_response_id: UUID | None = None
     tool_call_id: str | None = None
     agent_name: str | None = None
-    task: str | None = None
     ctx_id: str | None = None
 
 
@@ -90,6 +89,7 @@ class MessageSaver:
         status: str | None = None,
     ) -> None:
         new = list(messages[run.saved:])
+        # The last item can be a request still going to the model. Write it when that call finishes.
         if not done and new and getattr(new[-1], 'kind', None) == 'request':
             new = new[:-1]
         if new:
@@ -132,8 +132,8 @@ class MessageSaver:
                 return
         if not isinstance(args, dict):
             return
-        name, task = args.get('agent_name'), args.get('task')
-        if not isinstance(name, str) or not isinstance(task, str):
+        name = args.get('agent_name')
+        if not isinstance(name, str):
             return
         with get_db_session() as db:
             row = messages_ops.start_run(
@@ -146,7 +146,6 @@ class MessageSaver:
             run_id = row.id,
             tool_call_id = event.tool_call_id,
             agent_name = name,
-            task = task,
         ))
 
     def _child(self, ctx: RunContext[Any]) -> _Run | None:
@@ -154,13 +153,10 @@ class MessageSaver:
             if run.ctx_id == ctx.run_id:
                 return run
         name = ctx.agent.name if ctx.agent is not None else None
-        prompt = ctx.prompt if isinstance(ctx.prompt, str) else None
         for run in self._children:
             if run.ctx_id is not None:
                 continue
             if name is not None and run.agent_name != name:
-                continue
-            if prompt is not None and run.task != prompt:
                 continue
             run.ctx_id = ctx.run_id
             return run
