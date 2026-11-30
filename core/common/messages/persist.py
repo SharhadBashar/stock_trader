@@ -15,6 +15,7 @@ from pydantic_ai.messages import AgentStreamEvent, ModelMessage
 from pydantic_ai.tools import RunContext
 
 from db.base import get_db_session
+from db.operations.agent_runs import agent_runs_ops
 from db.operations.messages import messages_ops
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,7 @@ class MessageSaver:
         if event.part.tool_name != 'delegate_task' or parent.last_response_id is None or name is None:
             return
         with get_db_session() as db:
-            row = messages_ops.start_run(
+            row = agent_runs_ops.start_run(
                 db,
                 message_id = parent.last_response_id,
                 agent_name = name,
@@ -150,7 +151,7 @@ class MessageSaver:
         if run.run_id is None:
             return
         with get_db_session() as db:
-            messages_ops.finish_run(db, run.run_id, status)
+            agent_runs_ops.finish_run(db, run.run_id, status)
 
 
 async def persist_subagent_events(ctx: RunContext[Any], events: AsyncIterable[AgentStreamEvent]) -> None:

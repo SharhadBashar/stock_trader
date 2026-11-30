@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session
 from db.base_operations import BaseDBOperations
 from db.models.agent_runs import AgentRun
 from db.models.messages import Message
-from db.operations.agent_runs import agent_runs_ops
 
 
 class MessagesDBOperations(BaseDBOperations[Message]):
@@ -47,22 +46,6 @@ class MessagesDBOperations(BaseDBOperations[Message]):
         db.refresh(row)
         return run, row
 
-    def start_run(
-        self,
-        db: Session,
-        message_id: UUID,
-        agent_name: str,
-        parent_tool_call_id: str | None = None,
-        run_id: UUID | None = None,
-    ) -> AgentRun:
-        return agent_runs_ops.start_run(
-            db,
-            message_id = message_id,
-            agent_name = agent_name,
-            parent_tool_call_id = parent_tool_call_id,
-            run_id = run_id,
-        )
-
     def append_messages(
         self,
         db: Session,
@@ -99,9 +82,6 @@ class MessagesDBOperations(BaseDBOperations[Message]):
         for row in rows:
             db.refresh(row)
         return rows
-
-    def finish_run(self, db: Session, run_id: UUID, status: str) -> AgentRun:
-        return agent_runs_ops.finish_run(db, run_id, status)
 
     def get_history(self, db: Session, conversation_id: UUID) -> list[ModelMessage]:
         rows = (
