@@ -27,7 +27,6 @@ from pydantic_ai import exceptions as pydantic_ai_exceptions
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
 from core.agents.conversation.types import ConversationTitle
-from core.common.messages import MessageTurnRecorder
 from core.common.observability.pydantic_logfire.instrument_logfire import instrument_logfire, get_logfire
 from core.common.observability.pydantic_logfire.utils import final_output_attributes
 from core.common.sse import (
@@ -42,6 +41,8 @@ from core.common.sse import (
     ToolStartEvent,
 )
 from core.common.sse.fragments import SSEFragment
+from db.base import get_db_session
+from db.operations.messages import messages_ops
 
 logger = logging.getLogger(__name__)
 
@@ -131,35 +132,60 @@ async def stream(
     logfire = get_logfire()
     current_text_part_id: str | None = None
     collected_output = ''
-    recorder: MessageTurnRecorder | None = None
-    if conversation_id is not None:
-        recorder = MessageTurnRecorder(
-            conversation_id = conversation_id,
-            agent_name = orchestrator_agent.name or 'orchestrator_agent',
-        )
-        recorder.activate()
+    saved = 0
+    run_id: uuid.UUID | None = None
+
+    def persist_messages(messages, *, finished = False, status = None) -> None:
+        nonlocal saved, run_id
+        if conversation_id is None:
+            return
+        new = list(messages[saved:])
+        if not finished and new and getattr(new[-1], 'kind', None) == 'request':
+            new = new[:-1]
+        try:
+            with get_db_session() as db:
+                if new:
+                    if run_id is None:
+                        first, *rest = new
+                        run, _row = messages_ops.start_root_run(
+                            db,
+                            conversation_id = conversation_id,
+                            agent_name = orchestrator_agent.name or 'orchestrator_agent',
+                            first_message = first,
+                        )
+                        run_id = run.id
+                        saved = 1
+                        if rest:
+                            messages_ops.append_messages(
+                                db,
+                                conversation_id,
+                                run_id,
+                                rest,
+                            )
+                            saved += len(rest)
+                    else:
+                        messages_ops.append_messages(
+                            db,
+                            conversation_id,
+                            run_id,
+                            new,
+                        )
+                        saved += len(new)
+                if status is not None and run_id is not None:
+                    messages_ops.finish_run(db, run_id, status)
+        except Exception:
+            logger.exception('Failed to persist orchestrator messages')
 
     with logfire.span('{query}', query = query):
         try:
             async with orchestrator_agent.run_stream_events(query) as event_stream:
                 async for event in event_stream:
-                    if recorder is not None and isinstance(
-                        event,
-                        (FunctionToolCallEvent, AgentRunResultEvent),
-                    ):
-                        try:
-                            await recorder.flush_root(
-                                event_stream.new_messages(),
-                                finished = isinstance(event, AgentRunResultEvent),
-                                status = 'completed' if isinstance(event, AgentRunResultEvent) else None,
-                            )
-                        except Exception:
-                            logger.exception('Failed to persist orchestrator message history')
-                    if recorder is not None:
-                        try:
-                            await recorder.handle_parent_event(event)
-                        except Exception:
-                            logger.exception('Failed to persist parent message history event')
+                    if isinstance(event, (FunctionToolCallEvent, AgentRunResultEvent)):
+                        persist_messages(
+                            event_stream.new_messages(),
+                            finished = isinstance(event, AgentRunResultEvent),
+                            status = 'completed' if isinstance(event, AgentRunResultEvent) else None,
+                        )
 
                     match event:
                         case PartStartEvent():
@@ -239,19 +265,13 @@ async def stream(
 
         except asyncio.CancelledError:
             logger.info('Client disconnected mid-stream')
-            if recorder is not None:
-                await recorder.finish_open_runs('cancelled')
+            persist_messages((), finished = True, status = 'cancelled')
             raise
         except pydantic_ai_exceptions.UsageLimitExceeded as e:
             logger.exception('LLM usage limit exceeded')
-            if recorder is not None:
-                await recorder.finish_open_runs('failed')
+            persist_messages((), finished = True, status = 'failed')
             yield ErrorEvent(error_type = 'usage_limit_exceeded', message = str(e))
         except Exception as e:
             logger.exception('Error in stream')
-            if recorder is not None:
-                await recorder.finish_open_runs('failed')
+            persist_messages((), finished = True, status = 'failed')
             yield ErrorEvent(message = str(e))
-        finally:
-            if recorder is not None:
-                recorder.deactivate()
