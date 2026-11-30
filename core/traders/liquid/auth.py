@@ -42,8 +42,10 @@ def _is_unknown_oauth_client(status_code: int, body: str) -> bool:
 
 class _LiquidOAuth(OAuth):
     async def redirect_handler(self, authorization_url: str) -> None:
+        # coinvest.liquid.trade/oauth/authorize redirects to the real
+        # authorization server. The stale-client error is on that second hop.
         async with self.httpx_client_factory() as client:
-            response = await client.get(authorization_url, follow_redirects = False)
+            response = await client.get(authorization_url, follow_redirects = True)
 
         if _is_unknown_oauth_client(response.status_code, response.text):
             raise ClientNotFoundError(
