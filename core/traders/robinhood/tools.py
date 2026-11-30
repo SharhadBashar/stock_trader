@@ -1,12 +1,11 @@
 from pydantic_ai.mcp import MCPToolset
 
-from core.traders.robinhood.auth import robinhood_oauth
-from core.traders.robinhood.constants import ROBINHOOD_TRADING_MCP_URL
+from core.traders.robinhood.auth import robinhood_client
 from core.traders.robinhood.tool_mappings import ROBINHOOD_TOOLS, RobinhoodToolType
 
 
 def robinhood_tools():
-    return MCPToolset(ROBINHOOD_TRADING_MCP_URL, id = 'robinhood_trading', auth = robinhood_oauth())
+    return MCPToolset(robinhood_client(), id = 'robinhood_trading')
 
 
 def robinhood_toolset(tool_type: RobinhoodToolType | None = None) -> MCPToolset:

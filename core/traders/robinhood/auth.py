@@ -23,7 +23,10 @@ def robinhood_oauth():
 
 
 def robinhood_client():
-    return Client(ROBINHOOD_TRADING_MCP_URL, auth = robinhood_oauth())
+    # Robinhood's trading server speaks the 2025 handshake. The default `auto`
+    # mode probes `server/discover` first, and Robinhood answers that with an
+    # HTTP error the SDK records as JSON-RPC -32603 before falling back.
+    return Client(ROBINHOOD_TRADING_MCP_URL, auth = robinhood_oauth(), mode = 'legacy')
 
 
 async def is_robinhood_authenticated() -> bool:
