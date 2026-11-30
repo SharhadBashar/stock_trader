@@ -27,7 +27,7 @@ from pydantic_ai import exceptions as pydantic_ai_exceptions
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
 from core.agents.conversation.types import ConversationTitle
-from core.common.messages import MessageTurnRecorder
+from core.common.messages import MessageSaver
 from core.common.observability.pydantic_logfire.instrument_logfire import instrument_logfire, get_logfire
 from core.common.observability.pydantic_logfire.utils import final_output_attributes
 from core.common.sse import (
@@ -131,21 +131,21 @@ async def stream(
     logfire = get_logfire()
     current_text_part_id: str | None = None
     collected_output = ''
-    recorder: MessageTurnRecorder | None = None
+    saver: MessageSaver | None = None
     if conversation_id is not None:
-        recorder = MessageTurnRecorder(
+        saver = MessageSaver(
             conversation_id = conversation_id,
             agent_name = orchestrator_agent.name or 'orchestrator_agent',
         )
-        recorder.activate()
+        saver.start()
 
     with logfire.span('{query}', query = query):
         try:
             async with orchestrator_agent.run_stream_events(query) as event_stream:
                 async for event in event_stream:
-                    if recorder is not None:
+                    if saver is not None:
                         try:
-                            await recorder.on_root_event(event, event_stream.new_messages())
+                            await saver.handle(event, event_stream.new_messages())
                         except Exception:
                             logger.exception('Failed to persist orchestrator messages')
 
@@ -227,19 +227,19 @@ async def stream(
 
         except asyncio.CancelledError:
             logger.info('Client disconnected mid-stream')
-            if recorder is not None:
-                await recorder.finish_open_runs('cancelled')
+            if saver is not None:
+                await saver.abort('cancelled')
             raise
         except pydantic_ai_exceptions.UsageLimitExceeded as e:
             logger.exception('LLM usage limit exceeded')
-            if recorder is not None:
-                await recorder.finish_open_runs('failed')
+            if saver is not None:
+                await saver.abort('failed')
             yield ErrorEvent(error_type = 'usage_limit_exceeded', message = str(e))
         except Exception as e:
             logger.exception('Error in stream')
-            if recorder is not None:
-                await recorder.finish_open_runs('failed')
+            if saver is not None:
+                await saver.abort('failed')
             yield ErrorEvent(message = str(e))
         finally:
-            if recorder is not None:
-                recorder.deactivate()
+            if saver is not None:
+                saver.stop()

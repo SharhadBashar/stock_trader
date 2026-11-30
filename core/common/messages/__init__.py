@@ -1,9 +1,9 @@
 from core.common.messages.persist import (
-    MessageTurnRecorder,
+    MessageSaver,
     persist_subagent_events,
 )
 
 __all__ = [
-    'MessageTurnRecorder',
+    'MessageSaver',
     'persist_subagent_events',
 ]
