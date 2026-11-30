@@ -1,14 +1,11 @@
-import asyncio
-
 from pydantic_ai.mcp import MCPToolset
 
-from core.traders.liquid.auth import liquid_client, liquid_oauth
-from core.traders.liquid.constants import LIQUID_COINVEST_MCP_URL
+from core.traders.liquid.auth import liquid_client
 from core.traders.liquid.tool_mappings import LIQUID_TOOLS, LiquidToolType
 
 
 def liquid_tools():
-    return MCPToolset(LIQUID_COINVEST_MCP_URL, id = 'liquid_coinvest', auth = liquid_oauth())
+    return MCPToolset(liquid_client(), id = 'liquid_coinvest')
 
 
 def liquid_toolset(tool_type: LiquidToolType | None = None) -> MCPToolset:

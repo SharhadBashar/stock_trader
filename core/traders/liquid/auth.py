@@ -78,7 +78,10 @@ def liquid_oauth():
 
 
 def liquid_client():
-    return Client(LIQUID_COINVEST_MCP_URL, auth = liquid_oauth())
+    # Liquid closes the connection on `server/discover`. The default `auto`
+    # mode probes that method first, and the SDK records the drop as
+    # JSON-RPC -32000 before falling back to the handshake.
+    return Client(LIQUID_COINVEST_MCP_URL, auth = liquid_oauth(), mode = 'legacy')
 
 
 async def is_liquid_authenticated() -> bool:

@@ -20,7 +20,9 @@ def perplexity_tools() -> MCPToolset:
         args = PERPLEXITY_MCP_ARGS,
         env = env,
     )
-    return MCPToolset(Client(transport), id = 'perplexity')
+    # Perplexity has no `server/discover`. Default `auto` mode probes it and
+    # the SDK records JSON-RPC -32601 before falling back to the handshake.
+    return MCPToolset(Client(transport, mode = 'legacy'), id = 'perplexity')
 
 
 def perplexity_toolset(tool_type: PerplexityToolType | None = None) -> MCPToolset:
