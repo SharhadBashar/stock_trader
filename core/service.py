@@ -2,7 +2,7 @@ import asyncio
 import logging
 import uuid
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 
 from pydantic_ai import (
     AgentRunResultEvent,
@@ -23,6 +23,7 @@ from pydantic_ai import (
     ToolReturnPart,
 )
 from pydantic_ai import exceptions as pydantic_ai_exceptions
+from pydantic_ai.messages import ModelMessage
 
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
@@ -59,16 +60,15 @@ async def stream_conversation(
     conversation_id: uuid.UUID,
     user_id: uuid.UUID,
     title: str,
-    *,
-    is_new: bool = True,
+    message_history: Sequence[ModelMessage] | None = None,
 ) -> AsyncGenerator[SSEFragment]:
-    if is_new:
-        yield ConversationCreatedEvent(
-            conversation_id = conversation_id,
-            user_id = user_id,
-            title = title,
-        )
+    yield ConversationCreatedEvent(
+        conversation_id = conversation_id,
+        user_id = user_id,
+        title = title,
+    )
 
+    history = list(message_history or ())
     queue: asyncio.Queue[SSEFragment | None] = asyncio.Queue()
 
     async def produce_title() -> None:
@@ -92,6 +92,7 @@ async def stream_conversation(
             async for fragment in stream(
                 query,
                 conversation_id = conversation_id,
+                message_history = history,
             ):
                 await queue.put(fragment)
         except asyncio.CancelledError:
@@ -99,7 +100,7 @@ async def stream_conversation(
         finally:
             await queue.put(None)
 
-    title_task = asyncio.create_task(produce_title()) if is_new else None
+    title_task = asyncio.create_task(produce_title()) if not history else None
     stream_task = asyncio.create_task(produce_stream())
     producers_left = 2 if title_task is not None else 1
 
@@ -127,6 +128,7 @@ async def stream_conversation(
 async def stream(
     query: str,
     conversation_id: uuid.UUID | None = None,
+    message_history: Sequence[ModelMessage] | None = None,
 ) -> AsyncGenerator[SSEFragment]:
     logfire = get_logfire()
     current_text_part_id: str | None = None
@@ -141,7 +143,10 @@ async def stream(
 
     with logfire.span('{query}', query = query):
         try:
-            async with orchestrator_agent.run_stream_events(query) as event_stream:
+            async with orchestrator_agent.run_stream_events(
+                query,
+                message_history = message_history or None,
+            ) as event_stream:
                 async for event in event_stream:
                     if saver is not None and isinstance(
                         event,

@@ -103,5 +103,19 @@ class MessagesDBOperations(BaseDBOperations[Message]):
     def finish_run(self, db: Session, run_id: UUID, status: str) -> AgentRun:
         return agent_runs_ops.finish_run(db, run_id, status)
 
+    def get_history(self, db: Session, conversation_id: UUID) -> list[ModelMessage]:
+        rows = (
+            db.query(self.model)
+            .join(AgentRun, self.model.run_id == AgentRun.id)
+            .filter(
+                self.model.conversation_id == conversation_id,
+                AgentRun.parent_tool_call_id.is_(None),
+                AgentRun.status == 'completed',
+            )
+            .order_by(AgentRun.created_at, self.model.position)
+            .all()
+        )
+        return [row.to_native() for row in rows]
+
 
 messages_ops = MessagesDBOperations()
