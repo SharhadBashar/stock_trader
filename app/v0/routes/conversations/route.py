@@ -1,6 +1,5 @@
 import logging
 
-from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -67,7 +66,6 @@ async def conversation(
                 status_code = status.HTTP_409_CONFLICT,
                 detail = 'Conversation is archived',
             )
-        conversations_ops.update(db, conversation.id, {'updated_at': datetime.now()})
 
     async def generate_sse_events():
         try:
