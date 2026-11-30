@@ -10,7 +10,10 @@ from app.v0.routes.conversations.request_model import (
     CreateConversationRequest,
     UpdateConversationRequest,
 )
-from app.v0.routes.conversations.response_models import ConversationResponse
+from app.v0.routes.conversations.response_models import (
+    ConversationResponse,
+    ConversationRunResponse,
+)
 from core.common.sse import TitleEvent
 from core.service import stream_conversation
 from db.base import get_db, get_db_session
@@ -107,6 +110,24 @@ async def list_conversations(
         skip = skip,
         limit = limit,
     )
+
+
+@conversations_router.get(
+    '/{conversation_id}/messages',
+    tags = ['Conversations'],
+    response_model = list[ConversationRunResponse],
+)
+async def get_conversation_messages(
+    conversation_id: UUID,
+    db: Session = Depends(get_db),
+):
+    conversation = conversations_ops.get(db, conversation_id)
+    if not conversation:
+        raise HTTPException(
+            status_code = status.HTTP_404_NOT_FOUND,
+            detail = 'Conversation not found',
+        )
+    return messages_ops.get_display(db, conversation_id)
 
 
 @conversations_router.patch(
