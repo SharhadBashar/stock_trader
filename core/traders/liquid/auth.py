@@ -1,4 +1,5 @@
 import asyncio
+import threading
 
 from fastmcp import Client
 from fastmcp.client.auth import OAuth
@@ -11,9 +12,21 @@ from core.traders.liquid.constants import (
     TOKEN_CACHE_DIR,
 )
 
+# Settings login and an agent tool connection both bind this port.
+_callback_lock = threading.Lock()
+
+
+class _LiquidOAuth(OAuth):
+    async def callback_handler(self):
+        await asyncio.to_thread(_callback_lock.acquire)
+        try:
+            return await super().callback_handler()
+        finally:
+            _callback_lock.release()
+
 
 def liquid_oauth():
-    return OAuth(
+    return _LiquidOAuth(
         mcp_url = LIQUID_COINVEST_MCP_URL,
         client_name = 'liquid_coinvest',
         token_storage = DiskStore(directory = TOKEN_CACHE_DIR),
