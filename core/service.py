@@ -2,10 +2,11 @@ import asyncio
 import logging
 import uuid
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 
 from pydantic_ai import (
     AgentRunResultEvent,
+    CapabilityEvent,
     FinalResultEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -22,10 +23,12 @@ from pydantic_ai import (
     ToolReturnPart,
 )
 from pydantic_ai import exceptions as pydantic_ai_exceptions
+from pydantic_ai.messages import ModelMessage
 
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
 from core.agents.conversation.types import ConversationTitle
+from core.common.messages import MessageSaver
 from core.common.observability.pydantic_logfire.instrument_logfire import instrument_logfire, get_logfire
 from core.common.observability.pydantic_logfire.utils import final_output_attributes
 from core.common.sse import (
@@ -57,6 +60,7 @@ async def stream_conversation(
     conversation_id: uuid.UUID,
     user_id: uuid.UUID,
     title: str,
+    message_history: Sequence[ModelMessage] | None = None,
 ) -> AsyncGenerator[SSEFragment]:
     yield ConversationCreatedEvent(
         conversation_id = conversation_id,
@@ -64,6 +68,7 @@ async def stream_conversation(
         title = title,
     )
 
+    history = list(message_history or ())
     queue: asyncio.Queue[SSEFragment | None] = asyncio.Queue()
 
     async def produce_title() -> None:
@@ -84,16 +89,20 @@ async def stream_conversation(
 
     async def produce_stream() -> None:
         try:
-            async for fragment in stream(query):
+            async for fragment in stream(
+                query,
+                conversation_id = conversation_id,
+                message_history = history,
+            ):
                 await queue.put(fragment)
         except asyncio.CancelledError:
             raise
         finally:
             await queue.put(None)
 
-    title_task = asyncio.create_task(produce_title())
+    title_task = asyncio.create_task(produce_title()) if not history else None
     stream_task = asyncio.create_task(produce_stream())
-    producers_left = 2
+    producers_left = 2 if title_task is not None else 1
 
     try:
         while producers_left:
@@ -103,26 +112,51 @@ async def stream_conversation(
                 continue
             yield item
     except asyncio.CancelledError:
-        title_task.cancel()
+        if title_task is not None:
+            title_task.cancel()
         stream_task.cancel()
         raise
     finally:
-        for task in (title_task, stream_task):
+        tasks = [stream_task] if title_task is None else [title_task, stream_task]
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        await asyncio.gather(title_task, stream_task, return_exceptions = True)
+        await asyncio.gather(*tasks, return_exceptions = True)
 
 
 @instrument_logfire(project = 'trader')
-async def stream(query: str) -> AsyncGenerator[SSEFragment]:
+async def stream(
+    query: str,
+    conversation_id: uuid.UUID | None = None,
+    message_history: Sequence[ModelMessage] | None = None,
+) -> AsyncGenerator[SSEFragment]:
     logfire = get_logfire()
     current_text_part_id: str | None = None
     collected_output = ''
+    saver: MessageSaver | None = None
+    if conversation_id is not None:
+        saver = MessageSaver(
+            conversation_id = conversation_id,
+            agent_name = orchestrator_agent.name or 'orchestrator_agent',
+        )
+        saver.start()
 
     with logfire.span('{query}', query = query):
         try:
-            async with orchestrator_agent.run_stream_events(query) as event_stream:
+            async with orchestrator_agent.run_stream_events(
+                query,
+                message_history = message_history or None,
+            ) as event_stream:
                 async for event in event_stream:
+                    if saver is not None and isinstance(
+                        event,
+                        (FunctionToolCallEvent, AgentRunResultEvent),
+                    ):
+                        try:
+                            await saver.handle(event, event_stream.new_messages())
+                        except Exception:
+                            logger.exception('Failed to persist orchestrator messages')
+
                     match event:
                         case PartStartEvent():
                             match event.part:
@@ -193,15 +227,27 @@ async def stream(query: str) -> AsyncGenerator[SSEFragment]:
                             )
                             yield ChatDoneEvent(final_output = final_output)
 
+                        case CapabilityEvent():
+                            logger.debug('Skipping capability event %s', type(event).__name__)
+
                         case _:
                             raise TypeError(f'Unhandled event type: {type(event).__name__}')
 
         except asyncio.CancelledError:
             logger.info('Client disconnected mid-stream')
+            if saver is not None:
+                await saver.abort('cancelled')
             raise
         except pydantic_ai_exceptions.UsageLimitExceeded as e:
             logger.exception('LLM usage limit exceeded')
+            if saver is not None:
+                await saver.abort('failed')
             yield ErrorEvent(error_type = 'usage_limit_exceeded', message = str(e))
         except Exception as e:
             logger.exception('Error in stream')
+            if saver is not None:
+                await saver.abort('failed')
             yield ErrorEvent(message = str(e))
+        finally:
+            if saver is not None:
+                saver.stop()

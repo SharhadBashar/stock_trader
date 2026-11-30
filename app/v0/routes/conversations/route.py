@@ -15,6 +15,7 @@ from core.common.sse import TitleEvent
 from core.service import stream_conversation
 from db.base import get_db, get_db_session
 from db.operations.conversations import conversations_ops
+from db.operations.messages import messages_ops
 from db.operations.users import users_ops
 
 logger = logging.getLogger(__name__)
@@ -48,24 +49,39 @@ async def conversation(
             detail = 'User not found',
         )
 
-    created = conversations_ops.create(db, {
-        'user_id': request.user_id,
-        'title': _placeholder_title(query),
-    })
+    if request.conversation_id is not None:
+        conversation = conversations_ops.get(db, request.conversation_id)
+        if (
+            conversation is None
+            or conversation.user_id != request.user_id
+            or conversation.archived_at is not None
+        ):
+            raise HTTPException(
+                status_code = status.HTTP_404_NOT_FOUND,
+                detail = 'Conversation not found',
+            )
+        message_history = messages_ops.get_history(db, conversation.id)
+    else:
+        conversation = conversations_ops.create(db, {
+            'user_id': request.user_id,
+            'title': _placeholder_title(query),
+        })
+        message_history = []
 
     async def generate_sse_events():
         try:
             async for fragment in stream_conversation(
                 query = query,
-                conversation_id = created.id,
-                user_id = created.user_id,
-                title = created.title,
+                conversation_id = conversation.id,
+                user_id = conversation.user_id,
+                title = conversation.title,
+                message_history = message_history,
             ):
                 if isinstance(fragment, TitleEvent):
                     with get_db_session() as title_db:
                         conversations_ops.update_title(
                             title_db,
-                            created.id,
+                            conversation.id,
                             fragment.title,
                         )
                 yield fragment.to_sse().encode()
