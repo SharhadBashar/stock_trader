@@ -6,16 +6,6 @@ from db.base_operations import BaseDBOperations
 from db.models.agent_runs import AgentRun
 
 
-def tool_call_ids(payload: dict | None) -> list[str]:
-    if not payload:
-        return []
-    ids: list[str] = []
-    for part in payload.get('parts') or []:
-        if part.get('part_kind') == 'tool-call' and part.get('tool_call_id'):
-            ids.append(part['tool_call_id'])
-    return ids
-
-
 class AgentRunsDBOperations(BaseDBOperations[AgentRun]):
     def __init__(self):
         super().__init__(AgentRun)

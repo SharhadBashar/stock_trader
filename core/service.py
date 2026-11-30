@@ -143,23 +143,11 @@ async def stream(
         try:
             async with orchestrator_agent.run_stream_events(query) as event_stream:
                 async for event in event_stream:
-                    if recorder is not None and isinstance(
-                        event,
-                        (FunctionToolCallEvent, AgentRunResultEvent),
-                    ):
-                        try:
-                            await recorder.flush_root(
-                                event_stream.new_messages(),
-                                finished = isinstance(event, AgentRunResultEvent),
-                                status = 'completed' if isinstance(event, AgentRunResultEvent) else None,
-                            )
-                        except Exception:
-                            logger.exception('Failed to persist orchestrator message history')
                     if recorder is not None:
                         try:
-                            await recorder.handle_parent_event(event)
+                            await recorder.on_root_event(event, event_stream.new_messages())
                         except Exception:
-                            logger.exception('Failed to persist parent message history event')
+                            logger.exception('Failed to persist orchestrator messages')
 
                     match event:
                         case PartStartEvent():

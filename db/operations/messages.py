@@ -103,13 +103,5 @@ class MessagesDBOperations(BaseDBOperations[Message]):
     def finish_run(self, db: Session, run_id: UUID, status: str) -> AgentRun:
         return agent_runs_ops.finish_run(db, run_id, status)
 
-    def get_run_messages(self, db: Session, run_id: UUID) -> list[Message]:
-        return (
-            db.query(self.model)
-            .filter(self.model.run_id == run_id)
-            .order_by(self.model.position)
-            .all()
-        )
-
 
 messages_ops = MessagesDBOperations()
