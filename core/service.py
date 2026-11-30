@@ -143,7 +143,10 @@ async def stream(
         try:
             async with orchestrator_agent.run_stream_events(query) as event_stream:
                 async for event in event_stream:
-                    if saver is not None:
+                    if saver is not None and isinstance(
+                        event,
+                        (FunctionToolCallEvent, AgentRunResultEvent),
+                    ):
                         try:
                             await saver.handle(event, event_stream.new_messages())
                         except Exception:
