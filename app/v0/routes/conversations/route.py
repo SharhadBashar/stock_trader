@@ -9,7 +9,6 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.v0.routes.conversations.request_model import (
     CreateConversationRequest,
-    FollowUpConversationRequest,
     UpdateConversationRequest,
 )
 from app.v0.routes.conversations.response_models import ConversationResponse
@@ -50,60 +49,25 @@ async def conversation(
             detail = 'User not found',
         )
 
-    created = conversations_ops.create(db, {
-        'user_id': request.user_id,
-        'title': _placeholder_title(query),
-    })
-
-    async def generate_sse_events():
-        try:
-            async for fragment in stream_conversation(
-                query = query,
-                conversation_id = created.id,
-                user_id = created.user_id,
-                title = created.title,
-            ):
-                if isinstance(fragment, TitleEvent):
-                    with get_db_session() as title_db:
-                        conversations_ops.update_title(
-                            title_db,
-                            created.id,
-                            fragment.title,
-                        )
-                yield fragment.to_sse().encode()
-        except Exception:
-            logger.exception('Error in conversation SSE stream')
-            raise
-
-    return EventSourceResponse(generate_sse_events())
-
-
-@conversations_router.post('/{conversation_id}/messages', tags = ['Conversations'])
-async def follow_up_conversation(
-    conversation_id: UUID,
-    request: FollowUpConversationRequest,
-    db: Session = Depends(get_db),
-):
-    query = request.query.strip()
-    if not query:
-        raise HTTPException(
-            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail = 'query is required',
-        )
-
-    conversation = conversations_ops.get(db, conversation_id)
-    if not conversation:
-        raise HTTPException(
-            status_code = status.HTTP_404_NOT_FOUND,
-            detail = 'Conversation not found',
-        )
-    if conversation.archived_at is not None:
-        raise HTTPException(
-            status_code = status.HTTP_409_CONFLICT,
-            detail = 'Conversation is archived',
-        )
-
-    conversations_ops.update(db, conversation_id, {'updated_at': datetime.now()})
+    is_new = request.conversation_id is None
+    if is_new:
+        conversation = conversations_ops.create(db, {
+            'user_id': request.user_id,
+            'title': _placeholder_title(query),
+        })
+    else:
+        conversation = conversations_ops.get(db, request.conversation_id)
+        if not conversation or conversation.user_id != request.user_id:
+            raise HTTPException(
+                status_code = status.HTTP_404_NOT_FOUND,
+                detail = 'Conversation not found',
+            )
+        if conversation.archived_at is not None:
+            raise HTTPException(
+                status_code = status.HTTP_409_CONFLICT,
+                detail = 'Conversation is archived',
+            )
+        conversations_ops.update(db, conversation.id, {'updated_at': datetime.now()})
 
     async def generate_sse_events():
         try:
@@ -112,11 +76,18 @@ async def follow_up_conversation(
                 conversation_id = conversation.id,
                 user_id = conversation.user_id,
                 title = conversation.title,
-                is_new = False,
+                is_new = is_new,
             ):
+                if is_new and isinstance(fragment, TitleEvent):
+                    with get_db_session() as title_db:
+                        conversations_ops.update_title(
+                            title_db,
+                            conversation.id,
+                            fragment.title,
+                        )
                 yield fragment.to_sse().encode()
         except Exception:
-            logger.exception('Error in conversation follow-up SSE stream')
+            logger.exception('Error in conversation SSE stream')
             raise
 
     return EventSourceResponse(generate_sse_events())

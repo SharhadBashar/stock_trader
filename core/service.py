@@ -2,7 +2,7 @@ import asyncio
 import logging
 import uuid
 
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator
 
 from pydantic_ai import (
     AgentRunResultEvent,
@@ -23,7 +23,6 @@ from pydantic_ai import (
     ToolReturnPart,
 )
 from pydantic_ai import exceptions as pydantic_ai_exceptions
-from pydantic_ai.messages import ModelMessage
 
 from core.agents import conversation_agent
 from core.agents.orchestrator.agent import orchestrator_agent
@@ -43,8 +42,6 @@ from core.common.sse import (
     ToolStartEvent,
 )
 from core.common.sse.fragments import SSEFragment
-from db.base import get_db_session
-from db.operations.messages import messages_ops
 
 logger = logging.getLogger(__name__)
 
@@ -55,11 +52,6 @@ async def generate_conversation_title(query: str) -> ConversationTitle:
     with logfire.span('{query}', query = query):
         result = await conversation_agent.run(query)
         return result.output
-
-
-def load_orchestrator_history(conversation_id: uuid.UUID) -> list[ModelMessage]:
-    with get_db_session() as db:
-        return messages_ops.get_history(db, conversation_id)
 
 
 async def stream_conversation(
@@ -77,7 +69,6 @@ async def stream_conversation(
             title = title,
         )
 
-    history = load_orchestrator_history(conversation_id)
     queue: asyncio.Queue[SSEFragment | None] = asyncio.Queue()
 
     async def produce_title() -> None:
@@ -101,7 +92,6 @@ async def stream_conversation(
             async for fragment in stream(
                 query,
                 conversation_id = conversation_id,
-                message_history = history,
             ):
                 await queue.put(fragment)
         except asyncio.CancelledError:
@@ -137,7 +127,6 @@ async def stream_conversation(
 async def stream(
     query: str,
     conversation_id: uuid.UUID | None = None,
-    message_history: Sequence[ModelMessage] | None = None,
 ) -> AsyncGenerator[SSEFragment]:
     logfire = get_logfire()
     current_text_part_id: str | None = None
@@ -147,16 +136,12 @@ async def stream(
         recorder = MessageTurnRecorder(
             conversation_id = conversation_id,
             agent_name = orchestrator_agent.name or 'orchestrator_agent',
-            history_len = len(message_history or ()),
         )
         recorder.activate()
 
     with logfire.span('{query}', query = query):
         try:
-            async with orchestrator_agent.run_stream_events(
-                query,
-                message_history = message_history or None,
-            ) as event_stream:
+            async with orchestrator_agent.run_stream_events(query) as event_stream:
                 async for event in event_stream:
                     if recorder is not None and isinstance(
                         event,

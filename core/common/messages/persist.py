@@ -95,7 +95,6 @@ class MessageTurnRecorder:
     conversation_id: UUID
     agent_name: str
     session_factory: SessionFactory = field(default = get_db_session)
-    history_len: int = 0
     root_run_id: UUID = field(default_factory = uuid4)
     _lock: asyncio.Lock = field(default_factory = asyncio.Lock)
     _root: _RunState = field(init = False)
@@ -122,8 +121,7 @@ class MessageTurnRecorder:
         finished: bool = False,
         status: str | None = None,
     ) -> None:
-        native = list(messages[self.history_len:])
-        await self._flush_run(self._root, native, finished = finished, status = status)
+        await self._flush_run(self._root, list(messages), finished = finished, status = status)
 
     async def handle_parent_event(self, event: AgentStreamEvent | AgentRunResultEvent) -> None:
         if isinstance(event, FunctionToolCallEvent):

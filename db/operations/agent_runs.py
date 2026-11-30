@@ -4,7 +4,6 @@ from sqlalchemy.orm import Session
 
 from db.base_operations import BaseDBOperations
 from db.models.agent_runs import AgentRun
-from db.models.messages import Message
 
 
 def tool_call_ids(payload: dict | None) -> list[str]:
@@ -46,18 +45,6 @@ class AgentRunsDBOperations(BaseDBOperations[AgentRun]):
         if updated is None:
             raise ValueError('agent run does not exist')
         return updated
-
-    def get_children(self, db: Session, message_id: UUID) -> list[AgentRun]:
-        trigger = db.query(Message).filter(Message.id == message_id).first()
-        children = db.query(self.model).filter(self.model.message_id == message_id).all()
-        order = {
-            tool_call_id: index
-            for index, tool_call_id in enumerate(tool_call_ids(trigger.payload if trigger else None))
-        }
-        return sorted(
-            children,
-            key = lambda run: order.get(run.parent_tool_call_id, len(order)),
-        )
 
 
 agent_runs_ops = AgentRunsDBOperations()
