@@ -8,5 +8,9 @@ class CreateConversationRequest(BaseModel):
     query: str
 
 
+class FollowUpConversationRequest(BaseModel):
+    query: str
+
+
 class UpdateConversationRequest(BaseModel):
     title: str

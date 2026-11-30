@@ -1,5 +1,6 @@
 import logging
 
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,6 +9,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.v0.routes.conversations.request_model import (
     CreateConversationRequest,
+    FollowUpConversationRequest,
     UpdateConversationRequest,
 )
 from app.v0.routes.conversations.response_models import ConversationResponse
@@ -71,6 +73,50 @@ async def conversation(
                 yield fragment.to_sse().encode()
         except Exception:
             logger.exception('Error in conversation SSE stream')
+            raise
+
+    return EventSourceResponse(generate_sse_events())
+
+
+@conversations_router.post('/{conversation_id}/messages', tags = ['Conversations'])
+async def follow_up_conversation(
+    conversation_id: UUID,
+    request: FollowUpConversationRequest,
+    db: Session = Depends(get_db),
+):
+    query = request.query.strip()
+    if not query:
+        raise HTTPException(
+            status_code = status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail = 'query is required',
+        )
+
+    conversation = conversations_ops.get(db, conversation_id)
+    if not conversation:
+        raise HTTPException(
+            status_code = status.HTTP_404_NOT_FOUND,
+            detail = 'Conversation not found',
+        )
+    if conversation.archived_at is not None:
+        raise HTTPException(
+            status_code = status.HTTP_409_CONFLICT,
+            detail = 'Conversation is archived',
+        )
+
+    conversations_ops.update(db, conversation_id, {'updated_at': datetime.now()})
+
+    async def generate_sse_events():
+        try:
+            async for fragment in stream_conversation(
+                query = query,
+                conversation_id = conversation.id,
+                user_id = conversation.user_id,
+                title = conversation.title,
+                is_new = False,
+            ):
+                yield fragment.to_sse().encode()
+        except Exception:
+            logger.exception('Error in conversation follow-up SSE stream')
             raise
 
     return EventSourceResponse(generate_sse_events())
