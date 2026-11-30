@@ -1,8 +1,11 @@
 import asyncio
+import json
 import threading
+import webbrowser
 
 from fastmcp import Client
 from fastmcp.client.auth import OAuth
+from fastmcp.client.auth.oauth import ClientNotFoundError
 from key_value.aio.stores.disk import DiskStore
 
 from core.traders.liquid.constants import (
@@ -16,7 +19,44 @@ from core.traders.liquid.constants import (
 _callback_lock = threading.Lock()
 
 
+def _is_unknown_oauth_client(status_code: int, body: str) -> bool:
+    '''Liquid returns this JSON for a client id it no longer recognizes.'''
+    if status_code == 400:
+        return True
+    text = body.lstrip()
+    if not text.startswith('{'):
+        return False
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return False
+    error = payload.get('error') if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        code = str(error.get('code') or '')
+        message = str(error.get('message') or '')
+        return code == 'OAUTH_CLIENT_NOT_FOUND' or 'unknown client' in message.lower()
+    if isinstance(error, str):
+        return error in {'invalid_client', 'unauthorized_client'}
+    return False
+
+
 class _LiquidOAuth(OAuth):
+    async def redirect_handler(self, authorization_url: str) -> None:
+        async with self.httpx_client_factory() as client:
+            response = await client.get(authorization_url, follow_redirects = False)
+
+        if _is_unknown_oauth_client(response.status_code, response.text):
+            raise ClientNotFoundError(
+                'OAuth client not found - cached credentials may be stale'
+            )
+
+        if response.status_code not in (200, 302, 303, 307, 308):
+            raise RuntimeError(
+                f'Unexpected authorization response: {response.status_code}'
+            )
+
+        webbrowser.open(authorization_url)
+
     async def callback_handler(self):
         await asyncio.to_thread(_callback_lock.acquire)
         try:
