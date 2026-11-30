@@ -1,4 +1,4 @@
-'''Write one chat turn to messages and agent_runs.'''
+'''Write messages and agent_runs for one chat turn.'''
 
 import asyncio
 import json
@@ -18,7 +18,6 @@ from db.base import get_db_session
 from db.operations.messages import messages_ops
 
 logger = logging.getLogger(__name__)
-
 _active: ContextVar['MessageSaver | None'] = ContextVar('message_saver', default = None)
 
 
@@ -27,11 +26,20 @@ class _Run:
     is_root: bool = False
     run_id: UUID | None = None
     saved: int = 0
-    status: str = 'running'
     last_response_id: UUID | None = None
-    tool_call_id: str | None = None
     agent_name: str | None = None
     ctx_id: str | None = None
+
+
+def _agent_name(args: Any) -> str | None:
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return None
+    if isinstance(args, dict) and isinstance(args.get('agent_name'), str):
+        return args['agent_name']
+    return None
 
 
 class MessageSaver:
@@ -49,91 +57,74 @@ class MessageSaver:
     def stop(self) -> None:
         if self._token is not None:
             _active.reset(self._token)
-            self._token = None
 
     async def handle(self, event: AgentStreamEvent | AgentRunResultEvent, messages: Sequence[ModelMessage]) -> None:
         async with self._lock:
             done = isinstance(event, AgentRunResultEvent)
-            self._write(self._root, messages, done = done, status = 'completed' if done else None)
+            self._save(self._root, messages, done)
             if isinstance(event, FunctionToolCallEvent):
-                self._open_child(self._root, event)
+                self._spawn(self._root, event)
+            if done:
+                self._done(self._root, 'completed')
 
     async def abort(self, status: str) -> None:
         async with self._lock:
-            for run in [self._root, *self._children]:
-                self._finish(run, status)
+            self._done(self._root, status)
+            for run in self._children:
+                self._done(run, status)
 
-    async def _child_event(self, ctx: RunContext[Any], event: AgentStreamEvent) -> None:
+    async def child_stream(self, ctx: RunContext[Any], events: AsyncIterable[AgentStreamEvent]) -> None:
+        async for event in events:
+            async with self._lock:
+                run = self._bind(ctx)
+                if run is None:
+                    continue
+                if isinstance(event, FunctionToolCallEvent):
+                    self._save(run, list(ctx.messages), False)
+                    self._spawn(run, event)
+                elif isinstance(event, AgentRunResultEvent):
+                    self._save(run, list(event.result.new_messages()), True)
         async with self._lock:
-            run = self._child(ctx)
-            if run is None:
-                return
-            if isinstance(event, FunctionToolCallEvent):
-                self._write(run, list(ctx.messages), done = False)
-                self._open_child(run, event)
-            elif isinstance(event, AgentRunResultEvent):
-                self._write(run, list(event.result.new_messages()), done = True)
-
-    async def _child_done(self, ctx: RunContext[Any]) -> None:
-        async with self._lock:
-            run = self._child(ctx)
+            run = self._bind(ctx)
             if run is not None:
-                self._write(run, list(ctx.messages), done = True, status = 'completed')
+                self._save(run, list(ctx.messages), True)
+                self._done(run, 'completed')
 
-    def _write(
-        self,
-        run: _Run,
-        messages: Sequence[ModelMessage],
-        *,
-        done: bool,
-        status: str | None = None,
-    ) -> None:
+    def _save(self, run: _Run, messages: Sequence[ModelMessage], done: bool) -> None:
         new = list(messages[run.saved:])
-        # The last item can be a request still going to the model. Write it when that call finishes.
         if not done and new and getattr(new[-1], 'kind', None) == 'request':
             new = new[:-1]
-        if new:
-            with get_db_session() as db:
-                if run.is_root and run.run_id is None:
-                    first, *rest = new
-                    db_run, row = messages_ops.start_root_run(
-                        db,
-                        conversation_id = self.conversation_id,
-                        agent_name = self.agent_name,
-                        first_message = first,
-                    )
-                    run.run_id = db_run.id
-                    run.saved = 1
+        if not new:
+            return
+        with get_db_session() as db:
+            if run.is_root and run.run_id is None:
+                first, *rest = new
+                db_run, row = messages_ops.start_root_run(
+                    db,
+                    conversation_id = self.conversation_id,
+                    agent_name = self.agent_name,
+                    first_message = first,
+                )
+                run.run_id = db_run.id
+                run.saved = 1
+                if row.kind == 'response':
+                    run.last_response_id = row.id
+                new = rest
+            if new and run.run_id is not None:
+                rows = messages_ops.append_messages(
+                    db,
+                    self.conversation_id,
+                    run.run_id,
+                    new,
+                )
+                run.saved += len(new)
+                for row in rows:
                     if row.kind == 'response':
                         run.last_response_id = row.id
-                    new = rest
-                if new and run.run_id is not None:
-                    rows = messages_ops.append_messages(
-                        db,
-                        self.conversation_id,
-                        run.run_id,
-                        new,
-                    )
-                    run.saved += len(new)
-                    for row in rows:
-                        if row.kind == 'response':
-                            run.last_response_id = row.id
-        if status:
-            self._finish(run, status)
 
-    def _open_child(self, parent: _Run, event: FunctionToolCallEvent) -> None:
-        if event.part.tool_name != 'delegate_task' or parent.last_response_id is None:
-            return
-        args = event.part.args
-        if isinstance(args, str):
-            try:
-                args = json.loads(args)
-            except json.JSONDecodeError:
-                return
-        if not isinstance(args, dict):
-            return
-        name = args.get('agent_name')
-        if not isinstance(name, str):
+    def _spawn(self, parent: _Run, event: FunctionToolCallEvent) -> None:
+        name = _agent_name(event.part.args)
+        if event.part.tool_name != 'delegate_task' or parent.last_response_id is None or name is None:
             return
         with get_db_session() as db:
             row = messages_ops.start_run(
@@ -142,45 +133,33 @@ class MessageSaver:
                 agent_name = name,
                 parent_tool_call_id = event.tool_call_id,
             )
-        self._children.append(_Run(
-            run_id = row.id,
-            tool_call_id = event.tool_call_id,
-            agent_name = name,
-        ))
+        self._children.append(_Run(run_id = row.id, agent_name = name))
 
-    def _child(self, ctx: RunContext[Any]) -> _Run | None:
+    def _bind(self, ctx: RunContext[Any]) -> _Run | None:
         for run in self._children:
             if run.ctx_id == ctx.run_id:
                 return run
         name = ctx.agent.name if ctx.agent is not None else None
         for run in self._children:
-            if run.ctx_id is not None:
-                continue
-            if name is not None and run.agent_name != name:
-                continue
-            run.ctx_id = ctx.run_id
-            return run
+            if run.ctx_id is None and (name is None or run.agent_name == name):
+                run.ctx_id = ctx.run_id
+                return run
         return None
 
-    def _finish(self, run: _Run, status: str) -> None:
-        if run.run_id is None or run.status != 'running':
+    def _done(self, run: _Run, status: str) -> None:
+        if run.run_id is None:
             return
         with get_db_session() as db:
             messages_ops.finish_run(db, run.run_id, status)
-        run.status = status
 
 
 async def persist_subagent_events(ctx: RunContext[Any], events: AsyncIterable[AgentStreamEvent]) -> None:
     saver = _active.get()
-    async for event in events:
-        if saver is None:
-            continue
-        try:
-            await saver._child_event(ctx, event)
-        except Exception:
-            logger.exception('Failed to persist sub-agent messages')
-    if saver is not None:
-        try:
-            await saver._child_done(ctx)
-        except Exception:
-            logger.exception('Failed to persist final sub-agent messages')
+    if saver is None:
+        async for _ in events:
+            pass
+        return
+    try:
+        await saver.child_stream(ctx, events)
+    except Exception:
+        logger.exception('Failed to persist sub-agent messages')
